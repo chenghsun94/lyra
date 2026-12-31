@@ -161,14 +161,17 @@ both backend results, and remaining gaps below. Required build command:
 | `ca0f32abba` planning baseline | §§30.4–30.7; §25.6; Annex A.7.1–A.7.4 | `bazel build //:lyra --jobs=4` passed; version `ca0f32abba1445839a30e5caa06903bb7ebb4d16` | Existing refusal before implementation | Existing refusal before implementation | All path behavior |
 | `09b9c3fb1` scalar smoke | §§30.4.2, 30.5, 30.6 | `bazel build //:lyra --jobs=4` passed; executable version matched pre-code HEAD `ca0f32abba1445839a30e5caa06903bb7ebb4d16` | Existing scalar fixture passed, exit 0 | Existing scalar fixture passed, exit 0 | Single unconditional one-bit parallel path and one delay matched to a direct input-to-output continuous assignment. It does not implement source-history selection or path runtime state. Edge-sensitive form remains refused and its targeted refusal test passed, exit 0. |
 | `4f9ed0242` scalar timestamp assertion | §§30.5, 30.6 | `bazel build //:lyra --jobs=4` passed; executable version `d23a36db5c40f28d09303371f24d5a795a8f6c8f` | `bazel-bin/lyra run --backend llvm conformance/cases/30_specify_blocks/module_path_delays_its_output/main.sv`: passed, exit 0; monitor asserts output rise at `$time == 15` | Same command with `--backend cpp`: passed, exit 0; asserts `$time == 15` | This only strengthens the original one-delay scalar checkpoint. No generalized path runtime, transition normalization, X/Z selection, or pulse filtering. |
-| One-delay four-state smoke (next local commit) | §30.5.1, Tables 30-2 and 30-3 | `bazel build //:lyra --jobs=4` passed; executable version `4f9ed0242c871fa24dc29f4d08d08f0288dd1030` | `bazel test //tests:llvm_tests --jobs=4 --test_filter=30_specify_blocks.module_path_single_delay_xz_transitions --test_output=errors`: passed, exit 0 | `bazel test --config=nightly //tests:cpp_tests --jobs=4 --test_filter=30_specify_blocks.module_path_single_delay_xz_transitions --test_output=errors`: passed, exit 0 | Confirms timestamps for 0→X, X→Z, Z→1 with a single delay expression. It does not yet test distinct per-transition delays or generalized path selection. The C++ test target is tagged nightly and requires `--config=nightly`. |
+| `a01146f02` one-delay four-state smoke | §30.5.1, Tables 30-2 and 30-3 | `bazel build //:lyra --jobs=4` passed; executable version `4f9ed0242c871fa24dc29f4d08d08f0288dd1030` | Targeted `llvm_tests` case passed, exit 0 | Targeted `cpp_tests` case passed with `--config=nightly`, exit 0 | Confirms timestamps for 0→X, X→Z, Z→1 with a single delay expression. It does not yet test distinct per-transition delays or generalized path selection. |
+| `abd85034e` one-delay parallel vector | §§30.4.5, 30.5.1 | `bazel build //:lyra --jobs=4` passed; `bazel-bin/lyra --version` matched `git rev-parse HEAD`: `abd85034e1ab520cefeb2c2c0c4d20383b3779f0` | Direct run and targeted `llvm_tests` passed, exit 0 | Direct run and targeted `cpp_tests` with `--config=nightly` passed, exit 0 | Supports equal-width parallel vector ports with one delay and a directly corresponding continuous assignment. Timestamp checks observe each whole-vector transition at 14 and 24. Full connections, bit/part selects, multiple paths, distinct transition delay arities, conditions, edges, path arbitration, distributed delay, and pulse rules remain unsupported. |
 
-The scalar smoke uses the existing continuous-assignment delay field and shared
-continuous-assignment runtime path. That is a deliberately narrow checkpoint,
-not evidence that general module-path transition or pulse semantics are
-implemented. Detailed logs, including commands and exit codes, are saved under
+The scalar and vector smoke checkpoints temporarily use the existing
+continuous-assignment delay field and shared continuous-assignment runtime
+path. Those are deliberately narrow checkpoints, not evidence that general
+module-path transition or pulse semantics are implemented. Detailed logs,
+including commands and exit codes, are saved under
 `/home/chlu/lyra-specify-experiment-caab7/` outside the repository; the
-checkpoint log is `smoke-scalar-checkpoint.log`.
+logs are `smoke-scalar-checkpoint.log`, `timestamp-checkpoint.log`,
+`four-state-checkpoint.log`, and `vector-checkpoint-final.log`.
 
 The next implementation checkpoint must replace the temporary continuous
 assignment delay shortcut with explicit immutable path declarations and shared
