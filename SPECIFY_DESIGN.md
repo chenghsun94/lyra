@@ -102,5 +102,20 @@ both backend results, and remaining gaps below. Required build command:
 
 | Commit | LRM clauses | Build | LLVM | C++ | Remaining gaps |
 |---|---|---|---|---|---|
-| Planning baseline | §§30.4–30.7; §25.6 as applicable | Pending | Existing refusal | Existing refusal | All path behavior |
+| `ca0f32abba` planning baseline | §§30.4–30.7; §25.6 as applicable | `bazel build //:lyra --jobs=4` passed; `bazel-bin/lyra --version` = `ca0f32abba1445839a30e5caa06903bb7ebb4d16` | Existing refusal before implementation | Existing refusal before implementation | All path behavior |
+| Scalar smoke (next local commit) | §30.4 path declaration; §30.5 delay application (single scalar case) | `bazel build //:lyra --jobs=4` passed; version matched implementation HEAD `ca0f32abba1445839a30e5caa06903bb7ebb4d16` | `bazel-bin/lyra run --backend llvm conformance/cases/30_specify_blocks/module_path_delays_its_output/main.sv` passed, exit 0 | Same with `--backend cpp`, passed, exit 0 | Only a one-bit direct parallel path with one delay and no condition, edge qualifier, polarity, distributed delay, or pulse control. No source transition history or path-specific per-instance state yet. Edge-sensitive path remains refused; refusal test passed via `bazel test //tests:refusal_tests --jobs=4 --test_filter=30_specify_blocks.module_path --test_output=errors` (exit 0). |
+
+The scalar smoke uses the existing continuous-assignment delay field and shared
+continuous-assignment runtime path. That is a deliberately narrow checkpoint,
+not evidence that general module-path transition or pulse semantics are
+implemented. Detailed logs, including commands and exit codes, are saved under
+`/home/chlu/lyra-specify-experiment-caab7/` outside the repository; the
+checkpoint log is `smoke-scalar-checkpoint.log`.
+
+Before implementing transition-table selection, pulse rejection/cancellation,
+and path/distributed-delay composition, verify the exact applicable wording and
+tables in IEEE 1800-2023 §§30.5–30.7. Those normative pages were not available
+in the checkout or workspace during this checkpoint. Do not infer those rules
+from another simulator. The implementation remains explicitly incomplete until
+the clauses are checked against the standard and conformance cases.
 

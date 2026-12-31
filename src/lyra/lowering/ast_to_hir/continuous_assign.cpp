@@ -9,6 +9,7 @@
 #include <slang/ast/TimingControl.h>
 #include <slang/ast/expressions/AssignmentExpressions.h>
 #include <slang/ast/symbols/MemberSymbols.h>
+#include <slang/ast/symbols/SpecifySymbols.h>
 
 #include "lyra/base/internal_error.hpp"
 #include "lyra/diag/diagnostic.hpp"
@@ -107,6 +108,57 @@ auto StructuralScopeLowerer::BuildContinuousAssign(
       .writes = std::move(writes)};
 }
 
+auto StructuralScopeLowerer::LowerScalarPathDelay(
+    const slang::ast::ContinuousAssignSymbol& sym, WalkFrame frame)
+    -> diag::Result<std::optional<hir::Delay3>> {
+  const auto& assignment =
+      sym.getAssignment().as<slang::ast::AssignmentExpression>();
+  const auto terminal = [](const slang::ast::Expression& expr)
+      -> const slang::ast::Symbol* {
+    if (expr.kind != slang::ast::ExpressionKind::NamedValue) return nullptr;
+    return expr.getSymbolReference();
+  };
+  const slang::ast::Symbol* const source = terminal(assignment.right());
+  const slang::ast::Symbol* const destination = terminal(assignment.left());
+  if (source == nullptr || destination == nullptr || sym.getDelay() != nullptr) {
+    return std::nullopt;
+  }
+
+  const slang::ast::TimingPathSymbol* matched = nullptr;
+  for (const slang::ast::TimingPathSymbol* path : timing_paths_) {
+    const auto inputs = path->getInputs();
+    const auto outputs = path->getOutputs();
+    if (inputs.size() != 1 || outputs.size() != 1 ||
+        terminal(*inputs.front()) != source ||
+        terminal(*outputs.front()) != destination ||
+        inputs.front()->type->getBitWidth() != 1 ||
+        outputs.front()->type->getBitWidth() != 1 ||
+        path->connectionKind !=
+            slang::ast::TimingPathSymbol::ConnectionKind::Parallel) {
+      continue;
+    }
+
+    // The first checkpoint handles the unconditional, unqualified scalar
+    // path with one transition-independent delay and no distributed delay.
+    if (path->isStateDependent || path->getConditionExpr() != nullptr ||
+        path->edgeIdentifier != slang::ast::EdgeKind::None ||
+        path->edgePolarity != slang::ast::TimingPathSymbol::Polarity::Unknown ||
+        path->polarity != slang::ast::TimingPathSymbol::Polarity::Unknown ||
+        path->getDelays().size() != 1 || lowered_timing_paths_.contains(path)) {
+      continue;
+    }
+    if (matched != nullptr) return std::nullopt;
+    matched = path;
+  }
+  if (matched == nullptr) return std::nullopt;
+
+  auto amount = LowerExpr(*matched->getDelays().front(), frame);
+  if (!amount) return std::unexpected(std::move(amount.error()));
+  lowered_timing_paths_.insert(matched);
+  return hir::Delay3{hir::SingleDelay{.amount = frame.Exprs().Add(
+                         *std::move(amount))}};
+}
+
 auto StructuralScopeLowerer::LowerContinuousAssign(
     const slang::ast::ContinuousAssignSymbol& sym, WalkFrame frame)
     -> diag::Result<hir::ContinuousAssign> {
@@ -128,6 +180,18 @@ auto StructuralScopeLowerer::LowerContinuousAssign(
 
   auto rhs_or = LowerExpr(assign.right(), frame);
   if (!rhs_or) return std::unexpected(std::move(rhs_or.error()));
+
+  auto path_delay = LowerScalarPathDelay(sym, frame);
+  if (!path_delay) return std::unexpected(std::move(path_delay.error()));
+  if (path_delay->has_value()) {
+    auto built = BuildContinuousAssign(
+        frame.InternSpan(span), lhs, *std::move(writes), *std::move(rhs_or),
+        assignment_expr, sym, TranslateDriveStrength(sym.getDriveStrength()),
+        nullptr, frame);
+    if (!built) return std::unexpected(std::move(built.error()));
+    built->delay = **path_delay;
+    return *std::move(built);
+  }
 
   return BuildContinuousAssign(
       frame.InternSpan(span), lhs, *std::move(writes), *std::move(rhs_or),

@@ -4,6 +4,7 @@
 #include <span>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include <slang/ast/Expression.h>
@@ -43,6 +44,10 @@
 #include "lyra/source/span_id.hpp"
 #include "lyra/support/data_object.hpp"
 #include "lyra/support/strength_level.hpp"
+
+namespace slang::ast {
+class TimingPathSymbol;
+}
 
 namespace lyra::lowering::ast_to_hir {
 
@@ -269,6 +274,14 @@ class StructuralScopeLowerer : public ExprLowerer {
   auto LowerContinuousAssign(
       const slang::ast::ContinuousAssignSymbol& sym, WalkFrame frame)
       -> diag::Result<hir::ContinuousAssign>;
+  // The narrow scalar path case this checkpoint can apply to a continuous
+  // assignment's driver. All other path declarations remain explicitly
+  // refused after the scope walk.
+  auto LowerScalarPathDelay(
+      const slang::ast::ContinuousAssignSymbol& sym, WalkFrame frame)
+      -> diag::Result<std::optional<hir::Delay3>>;
+  void CollectTimingPaths(const slang::ast::Scope& scope);
+  void RefuseUnloweredTimingPaths(WalkFrame frame);
   // A continuous assignment to `lhs`, already lowered, writing `writes` each
   // time it runs, of what `driving` gives.
   auto BuildContinuousAssign(
@@ -296,6 +309,8 @@ class StructuralScopeLowerer : public ExprLowerer {
   ScopeFrameId frame_;
   hir::ScopeConstruction construction_;
   DerivedNumbers derived_;
+  std::vector<const slang::ast::TimingPathSymbol*> timing_paths_;
+  std::unordered_set<const slang::ast::TimingPathSymbol*> lowered_timing_paths_;
   // Whether a member of this scope was refused, which may leave one of its
   // declarations undefined.
   bool refused_ = false;

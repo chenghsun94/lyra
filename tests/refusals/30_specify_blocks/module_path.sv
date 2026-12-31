@@ -5,7 +5,7 @@ module Child (
   assign b = a;
   specify
     specparam tRise = 3;
-    (a => b) = 3;  // refused: a module path delay is not yet supported
+    (posedge a => (b +: a)) = 3;  // refused: this module path form is not yet supported
   endspecify
 endmodule
 

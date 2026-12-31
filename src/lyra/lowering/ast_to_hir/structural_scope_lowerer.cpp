@@ -577,6 +577,11 @@ auto StructuralScopeLowerer::Run(WalkFrame parent_frame)
       DefineWrittenStatics(declarations.written_statics, frame);
   if (refused_) return std::nullopt;
 
+  // A specify block is transparent to the module scope. Collect its paths
+  // before the member walk so a path written after its continuous driver can
+  // still be associated with that driver.
+  CollectTimingPaths(*slang_scope_);
+
   // Structural members (variables, instances, generates, subroutine bodies)
   // are lowered before the members that name them (processes, continuous
   // assigns, gates, and the aliases that state which of this scope's nets are
@@ -623,6 +628,8 @@ auto StructuralScopeLowerer::Run(WalkFrame parent_frame)
       Refuse(std::move(r.error()));
     }
   }
+
+  RefuseUnloweredTimingPaths(frame);
 
   // A variable port connection is an implied continuous assignment
   // (LRM 23.3.3), synthesized after every variable and instance binding
@@ -1014,14 +1021,11 @@ auto StructuralScopeLowerer::PopulateMember(
       return {};
 
     // A module path delays every change at its source on the way to its
-    // destination (LRM 30.4, 30.5), and a timing check reports each violation
-    // and toggles its notifier (LRM 31.6), so a design without them behaves
+    // destination (LRM 30.4, 30.5). A timing check reports each violation and
+    // toggles its notifier (LRM 31.6), so a design without them behaves
     // otherwise.
     case SymbolKind::TimingPath:
-      return diag::Fail(
-          frame.InternSpan(frontend::PointSpanOf(member.location)),
-          diag::DiagCode::kUnsupportedStructuralMember,
-          "a module path delay is not yet supported");
+      return {};
     case SymbolKind::SystemTimingCheck:
       return diag::Fail(
           frame.InternSpan(frontend::PointSpanOf(member.location)),
@@ -1049,6 +1053,31 @@ auto StructuralScopeLowerer::PopulateMember(
   throw InternalError(
       "StructuralScopeLowerer::PopulateMember: unknown slang "
       "SymbolKind");
+}
+
+void StructuralScopeLowerer::CollectTimingPaths(
+    const slang::ast::Scope& scope) {
+  for (const slang::ast::Symbol& member : Owner().OwnMembersOf(scope)) {
+    if (const auto* path =
+            member.as_if<slang::ast::TimingPathSymbol>()) {
+      timing_paths_.push_back(path);
+    }
+    else if (const auto* specify =
+                 member.as_if<slang::ast::SpecifyBlockSymbol>()) {
+      CollectTimingPaths(*specify);
+    }
+  }
+}
+
+void StructuralScopeLowerer::RefuseUnloweredTimingPaths(WalkFrame frame) {
+  for (const slang::ast::TimingPathSymbol* path : timing_paths_) {
+    if (lowered_timing_paths_.contains(path)) continue;
+    auto refused = diag::Fail(
+        frame.InternSpan(frontend::PointSpanOf(path->location)),
+        diag::DiagCode::kUnsupportedStructuralMember,
+        "this module path form is not yet supported");
+    Refuse(std::move(refused.error()));
+  }
 }
 
 auto StructuralScopeLowerer::PopulateTransparentScopeMembers(
