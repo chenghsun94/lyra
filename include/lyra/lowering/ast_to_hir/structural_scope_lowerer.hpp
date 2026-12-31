@@ -311,6 +311,7 @@ class StructuralScopeLowerer : public ExprLowerer {
   DerivedNumbers derived_;
   std::vector<const slang::ast::TimingPathSymbol*> timing_paths_;
   std::unordered_set<const slang::ast::TimingPathSymbol*> lowered_timing_paths_;
+  bool has_unsupported_path_pulse_controls_ = false;
   // Whether a member of this scope was refused, which may leave one of its
   // declarations undefined.
   bool refused_ = false;

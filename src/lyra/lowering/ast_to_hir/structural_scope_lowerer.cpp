@@ -1062,6 +1062,14 @@ void StructuralScopeLowerer::CollectTimingPaths(
             member.as_if<slang::ast::TimingPathSymbol>()) {
       timing_paths_.push_back(path);
     }
+    else if (member.kind == slang::ast::SymbolKind::PulseStyle) {
+      has_unsupported_path_pulse_controls_ = true;
+    }
+    else if (const auto* specparam =
+                 member.as_if<slang::ast::SpecparamSymbol>();
+             specparam != nullptr && specparam->isPathPulse) {
+      has_unsupported_path_pulse_controls_ = true;
+    }
     else if (const auto* specify =
                  member.as_if<slang::ast::SpecifyBlockSymbol>()) {
       CollectTimingPaths(*specify);

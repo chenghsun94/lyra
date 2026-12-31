@@ -141,7 +141,8 @@ auto StructuralScopeLowerer::LowerDirectParallelPathDelay(
     // This checkpoint handles an unconditional parallel path from a direct
     // input-to-output continuous assignment, with one transition-independent
     // delay and no distributed delay.
-    if (path->isStateDependent || path->getConditionExpr() != nullptr ||
+    if (has_unsupported_path_pulse_controls_ || path->isStateDependent ||
+        path->getConditionExpr() != nullptr ||
         path->edgeIdentifier != slang::ast::EdgeKind::None ||
         path->edgePolarity != slang::ast::TimingPathSymbol::Polarity::Unknown ||
         path->polarity != slang::ast::TimingPathSymbol::Polarity::Unknown ||
