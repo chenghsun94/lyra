@@ -124,12 +124,16 @@ SDF precedence is excluded with SDF itself.
   assignment. Unit data may be shared; runtime history may not.
 - **HIR-to-MIR:** materialize each elaborated instance's path operation and
   terminal references. Register dependencies on every source, condition, and
-  destination route. Bind declared destinations to their internal driven
-  net/variable without changing the functional driver graph.
+  destination route. Attach scheduling at the resolved child output-port
+  connection, after internal drivers have resolved, and send matured values
+  through the existing port/net write path. Keep the functional driver graph
+  intact; never create a competing shadow driver on the same destination.
 - **MIR/runtime:** own source history, simultaneous-time active-path selection,
   destination transition normalization, scheduled updates, pulse queues, and
   cancellation in a shared runtime primitive. Allocate mutable state per
-  instance and use one tested transition-table implementation.
+  instance and destination bit. Independently track each bit's delivered and
+  pending values/deadlines, while batching same-time bit events before the
+  port/net write. Use one tested transition-table implementation.
 - **LLVM and C++ backends:** mechanically emit the same MIR operations. No
   transition table, path arbitration, or pulse decision is duplicated in either
   backend.
@@ -162,7 +166,7 @@ both backend results, and remaining gaps below. Required build command:
 | `09b9c3fb1` scalar smoke | §§30.4.2, 30.5, 30.6 | `bazel build //:lyra --jobs=4` passed; executable version matched pre-code HEAD `ca0f32abba1445839a30e5caa06903bb7ebb4d16` | Existing scalar fixture passed, exit 0 | Existing scalar fixture passed, exit 0 | Single unconditional one-bit parallel path and one delay matched to a direct input-to-output continuous assignment. It does not implement source-history selection or path runtime state. Edge-sensitive form remains refused and its targeted refusal test passed, exit 0. |
 | `4f9ed0242` scalar timestamp assertion | §§30.5, 30.6 | `bazel build //:lyra --jobs=4` passed; executable version `d23a36db5c40f28d09303371f24d5a795a8f6c8f` | `bazel-bin/lyra run --backend llvm conformance/cases/30_specify_blocks/module_path_delays_its_output/main.sv`: passed, exit 0; monitor asserts output rise at `$time == 15` | Same command with `--backend cpp`: passed, exit 0; asserts `$time == 15` | This only strengthens the original one-delay scalar checkpoint. No generalized path runtime, transition normalization, X/Z selection, or pulse filtering. |
 | `a01146f02` one-delay four-state smoke | §30.5.1, Tables 30-2 and 30-3 | `bazel build //:lyra --jobs=4` passed; executable version `4f9ed0242c871fa24dc29f4d08d08f0288dd1030` | Targeted `llvm_tests` case passed, exit 0 | Targeted `cpp_tests` case passed with `--config=nightly`, exit 0 | Confirms timestamps for 0→X, X→Z, Z→1 with a single delay expression. It does not yet test distinct per-transition delays or generalized path selection. |
-| `abd85034e` one-delay parallel vector | §§30.4.5, 30.5.1 | `bazel build //:lyra --jobs=4` passed; `bazel-bin/lyra --version` matched `git rev-parse HEAD`: `abd85034e1ab520cefeb2c2c0c4d20383b3779f0` | Direct run and targeted `llvm_tests` passed, exit 0 | Direct run and targeted `cpp_tests` with `--config=nightly` passed, exit 0 | Supports equal-width parallel vector ports with one delay and a directly corresponding continuous assignment. Timestamp checks observe each whole-vector transition at 14 and 24. Full connections, bit/part selects, multiple paths, distinct transition delay arities, conditions, edges, path arbitration, distributed delay, and pulse rules remain unsupported. |
+| `abd85034e` one-delay parallel vector | §§30.4.5, 30.5.1 | Build and both original whole-vector tests passed | Original simultaneous whole-vector fixture passed | Original simultaneous whole-vector fixture passed | Superseded by the staggered-bit reproducer below: this implementation cancels independent bit updates because the whole vector shares one continuous-assignment timer. The vector path is withdrawn and must be explicitly refused until independent per-bit scheduling passes. |
 | `7f5f81076` refuse pulse controls | §30.7, Annex A.7.1 | `bazel build //:lyra --jobs=4` passed; version matched HEAD `7f5f81076cf08bfd6ec1d03e50f6d326a2a442da` | Existing scalar/vector regressions passed, exit 0; pulse-controlled path exited 1 with explicit unsupported-form diagnostic | Same results on C++ | Adds no pulse behavior. A path in a scope declaring `pulsestyle_*`, `showcancelled`/`noshowcancelled`, or `PATHPULSE$` is now explicitly refused instead of inheriting the single-delay shortcut. Pulse filtering and invocation controls remain unimplemented. |
 
 The scalar and vector smoke checkpoints temporarily use the existing
@@ -174,6 +178,57 @@ including commands and exit codes, are saved under
 logs are `smoke-scalar-checkpoint.log`, `timestamp-checkpoint.log`,
 `four-state-checkpoint.log`, `vector-checkpoint-final.log`, and
 `pulse-refusal-checkpoint.log`.
+
+### Staggered-bit reproduction and revised architecture
+
+The reproducer drives `a[0]`, `a[1]`, `a[2]`, and `a[3]` at times 10, 11, 12,
+and 13 with a four-unit path delay. IEEE 1800-2023 §§30.4.5 and 30.5.1 require
+bit-aligned parallel paths, so the output events are `0001@14`, `0011@15`,
+`0111@16`, and `1111@17` (after the initial `0000@4`). Both backends on the
+old shortcut instead traced only:
+
+```text
+TRACE time=4 y=0000
+TRACE time=17 y=1111
+FATAL: got 2 output traces (expected 5)
+llvm exit=1
+
+TRACE time=4 y=0000
+TRACE time=17 y=1111
+FATAL: got 2 output traces (expected 5)
+cpp exit=1
+```
+
+The original command output is saved in
+`/home/chlu/lyra-specify-experiment-caab7/staggered-baseline-traces.log`.
+After disabling vector acceptance, `bazel build //:lyra --jobs=4` passed;
+`bazel-bin/lyra --version` and `git rev-parse HEAD` both reported
+`779d20c9d444cd7874a8ec953a3957f198b44ab8`. The vector case now exits 1 with
+`this module path form is not yet supported` on both `--backend llvm` and
+`--backend cpp`; the scalar timestamp smoke case passes on both. The separate
+`module_path_pulse_controls.sv` refusal also exits 1 with an explicit
+unsupported diagnostic on both backends.
+
+The cause is structural: `LowerDirectParallelPathDelay` turns a module path
+into `hir::ContinuousAssign::delay`, whose existing scheduler retains one
+whole-vector pending value and timer. It cannot model independent parallel bit
+events, pulse width per bit, or an inverted functional output as a separate
+path declaration. The required replacement architecture is to keep immutable module-path
+declarations in HIR, associate them with a resolved module output connection
+in HIR-to-MIR, and use a shared per-instance scheduler with per-bit pending
+state. Matured events must write through the original resolved port/net path,
+preserving the functional driver graph and net resolution. This plan follows
+§30.5's active source/destination transition selection and §30.7's pulse
+filtering; a delay shortcut on a procedural or continuous assignment does not
+establish those contracts. This architecture is not implemented yet: the
+scalar continuous-assignment delay shortcut remains, while vector paths are
+refused. The next milestone must replace that shortcut and add the boundary
+tests before claiming support for direct, inverted, multi-instance, or pulse
+behavior.
+
+Until the direct wire, inverted output, staggered-bit, independent-instance,
+and short-pulse boundary tests pass on both backends, no additional path forms
+are accepted. Pulse-control forms continue to have separate refusal coverage.
 
 The next implementation checkpoint must replace the temporary continuous
 assignment delay shortcut with explicit immutable path declarations and shared

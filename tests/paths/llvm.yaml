@@ -21,3 +21,4 @@
 23_hierarchy/defparam_reaches_a_block_parameter: "is a localparam and so cannot be the target of a defparam"
 31_timing_checks/clock_and_control_violation_toggles_its_notifier: "the timing check '$skew' is not yet supported"
 31_timing_checks/stability_window_violation_toggles_its_notifier: "the timing check '$setup' is not yet supported"
+30_specify_blocks/module_path_parallel_vector_single_delay: "this module path form is not yet supported"

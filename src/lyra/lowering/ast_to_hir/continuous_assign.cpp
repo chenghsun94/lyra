@@ -133,6 +133,7 @@ auto StructuralScopeLowerer::LowerDirectParallelPathDelay(
         terminal(*outputs.front()) != destination ||
         inputs.front()->type->getBitWidth() !=
             outputs.front()->type->getBitWidth() ||
+        inputs.front()->type->getBitWidth() != 1 ||
         path->connectionKind !=
             slang::ast::TimingPathSymbol::ConnectionKind::Parallel) {
       continue;
