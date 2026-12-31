@@ -22,3 +22,8 @@
 31_timing_checks/clock_and_control_violation_toggles_its_notifier: "the timing check '$skew' is not yet supported"
 31_timing_checks/stability_window_violation_toggles_its_notifier: "the timing check '$setup' is not yet supported"
 30_specify_blocks/module_path_parallel_vector_single_delay: "this module path form is not yet supported"
+30_specify_blocks/module_path_pulsestyle_ondetect: "this module path form is not yet supported"
+30_specify_blocks/module_path_pulsestyle_onevent: "this module path form is not yet supported"
+30_specify_blocks/module_path_showcancelled: "this module path form is not yet supported"
+30_specify_blocks/module_path_noshowcancelled: "this module path form is not yet supported"
+30_specify_blocks/module_path_pathpulse: "this module path form is not yet supported"
