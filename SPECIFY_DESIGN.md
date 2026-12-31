@@ -203,7 +203,7 @@ The original command output is saved in
 `/home/chlu/lyra-specify-experiment-caab7/staggered-baseline-traces.log`.
 After disabling vector acceptance, `bazel build //:lyra --jobs=4` passed;
 `bazel-bin/lyra --version` and `git rev-parse HEAD` both reported
-`e7819f6088f1a02e16f37a8ab1618b0ea062d995` after the local checkpoint commit. The vector case exits 1 with
+`f4431bbc49171e0e6542fb4ede3fa5e401ea7fea` after the pulse-refusal test commit. The vector case exits 1 with
 `this module path form is not yet supported` on both `--backend llvm` and
 `--backend cpp`; the scalar timestamp smoke case passes on both. The separate
 The aggregate `module_path_pulse_controls.sv` refusal and independent
