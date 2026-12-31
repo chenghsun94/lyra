@@ -7,18 +7,31 @@ Do not push this branch.
 
 ## Scope and LRM map
 
-The target is IEEE 1800-2023 §§30.4–30.7, and §25.6, “Interfaces and specify blocks.” The scope covers
-the syntax accepted by the frontend for path declarations, path conditions and
-edge-sensitive paths, delay arities and transition selection, the relationship
-between path and distributed delays, and pulse controls. Timing checks are not
-module paths and are outside this experiment unless a path construct depends on
-them.
+The target is IEEE 1800-2023 §§30.4–30.7, §25.6, and corresponding Annex A
+grammar A.7.1–A.7.4. The local reference PDF is
+`/home/chlu/reference/ieee1800-2023.pdf`; it is user-provided and must not be
+committed, copied into the repository, or quoted here. Timing checks (§31) and
+SDF (§32) remain outside this experiment. When an excluded feature interacts
+with path behavior, Lyra must refuse the construct rather than silently omit
+the interaction.
 
-The LRM text itself is not checked into this repository. This document records
-clause references and the implementation model, not a substitute for the
-standard. Any behavior whose required result cannot be established from the
-standard and a discriminating conformance case stays explicitly unsupported;
-do not resolve such a question from another simulator's behavior.
+Clause responsibilities:
+
+- §25.6: module ports and inouts are specify terminals; each signal of an
+  interface port is available using interface/modport direction rules; a `ref`
+  port is not a legal terminal.
+- §30.4 and Annex A.7.2: simple, edge-sensitive, and state-dependent paths;
+  parallel and full connection mapping; terminal restrictions; condition
+  evaluation; `ifnone`; and polarity.
+- §30.5 and Annex A.7.4: legal 1/2/3/6/12 delay arities, min:typ:max values,
+  transition mapping (Table 30-2), pessimistic X-transition fallback (Table
+  30-3), and active-path selection.
+- §30.6: compare the module-path delay for each affected path with the sum of
+  distributed delays along that path and use the larger delay.
+- §30.7 and Annex A.7.1: default inertial pulse filtering, reject/error limits,
+  `PATHPULSE$`, invocation controls, pulse style, and cancelled-pulse display.
+  Pulse style and showcancelled declarations apply to output terminals and
+  must precede the first module path declaration that names those outputs.
 
 ## Grammar surface
 
@@ -33,11 +46,23 @@ with condition/state-dependence metadata. `PulseStyleSymbol` represents
 ports; interface-contained specify behavior is part of §25.6 and must be tested
 separately from ordinary module paths.
 
-The implementation must preserve the distinction between all source/destination
-terminals in a full path and the single aligned pair in a parallel path. It
-must explicitly refuse a parsed form until all its terminal mapping, edge,
-condition, delay, and pulse rules are implemented. It must not silently lower
-an unsupported form as an ordinary continuous assignment.
+The implementation must preserve terminal expressions and spans until
+elaboration validates them. A parallel path contains one source and one
+destination of equal width, paired bit for bit. A full path connects every
+source bit to every destination bit; comma-separated source and destination
+lists expand to their cross product. Multiple-path statements are full
+connections. Edge-sensitive parallel destinations are scalar or a vector
+bit-select; full edge-sensitive destinations retain the grammar's list and
+select rules. Polarity is timing-analysis metadata and does not change runtime
+data propagation. Edge polarity is separate from path polarity.
+
+State-dependent conditions accept the LRM-listed expression forms; their
+four-state result is true for 1, X, and Z, and a multi-bit result uses its LSB.
+`ifnone` is a default simple path associated by source/destination with
+conditional paths; it is not an independent unconditional path if such paths
+exist. `ifnone` without corresponding conditional paths acts as an
+unconditional simple path. Parse/semantic errors from Slang remain frontend
+errors; valid but unimplemented shapes must receive Lyra's explicit refusal.
 
 ## Execution model
 
@@ -46,34 +71,65 @@ compiled unit description may be shared, but source history, selected path,
 pending destination updates, pulse state, and any prior destination value live
 with the instance's runtime scope.
 
-For every observed source transition, path evaluation records the old and new
-four-state source values and simulation time. It determines whether a declared
-path is eligible from its edge qualifier and condition, chooses the applicable
-destination transition delay, composes it with any distributed delay as the LRM
-requires, and schedules a destination update. The destination update is based on
-the transition selected by the path model, not on a later re-read of a source
-that may have changed. Competing paths to a destination and events that arrive
-before an earlier update matures must follow the LRM's path and pulse rules.
+The per-instance path runtime retains each path source's last transition time
+and four-state old/new values. Edge-sensitive eligibility uses the observed
+transition (including the LRM edge set), not the later current source value.
+State-dependent eligibility uses the evaluated condition, with X/Z true as
+§30.4.4.1 specifies. For a destination transition, active paths are those
+whose sources transitioned at the most recent simulation time and whose
+conditions are true; simultaneous latest source changes leave all tied paths
+active. Choose the smallest normalized delay among those active paths for the
+actual destination transition. `ifnone` participates only when its associated
+conditional paths are all inactive. The runtime snapshots the transition and
+chosen delay for scheduling so later source changes cannot rewrite that event.
 
-Pulse filtering is part of the common runtime path operation. It uses the
-relevant pending transitions, rejection/error limits, pulse style, and
-show-cancelled policy to either retain, cancel, or expose a pulse. Both
-backends must enter this same runtime operation; backend emitters may only
-materialize its typed operands and calls.
+Normalize each constant min:typ:max expression using Lyra's selected timing
+corner, clamp negative results to zero, and map delay arities to the twelve
+four-state transitions exactly as Table 30-2 states. For omitted X transitions,
+Table 30-3 requires the minimum known transition delay for known-to-X and the
+maximum for X-to-known. Z transitions use the corresponding 1/2/3/6/12 mapping.
+The normalizer is shared HIR/runtime logic, not backend code.
+
+Distributed delay composition is path-specific: compare the selected module
+path transition delay against the accumulated distributed delay along that
+source-to-destination route, then use the larger. Preserve the route's
+distributed delay as runtime metadata; do not add it to the path delay or
+apply one output-wide maximum when distinct paths have distinct routes.
+
+Pulse filtering is part of the common runtime path operation. Defaults are
+reject and error limits equal to the selected path transition delay, default
+style on-event, and no showcancelled. A pulse shorter than reject is removed;
+one at least reject but shorter than error is converted to X; one at least
+error passes. The trailing-edge delay's limits determine filtering. A negative
+pulse cancels the leading edge; showcancelled exposes it through X. On-event
+places X at the pending leading-edge time; on-detect places X when the pulse is
+detected. Apply path-specific `PATHPULSE$` over global percentage limits, and
+local style/showcancelled declarations over their defaults; command-line
+controls override local style/showcancelled declarations as §30.7 requires.
+SDF precedence is excluded with SDF itself.
 
 ## Compiler-layer contracts
 
-- **slang / AST-to-HIR:** consume resolved `TimingPathSymbol` expressions,
-  terminal order, conditions, qualifiers, and delay values. Preserve source
-  spans and produce explicit diagnostics for unsupported shapes.
-- **HIR:** store immutable, per-unit path declarations and their lowered
-  expressions. Keep path semantics out of backend-specific render code.
-- **HIR-to-MIR:** lower declaration data and per-instance construction into
-  shared MIR operations. Establish dependencies on the terminals and conditions
-  the path observes, plus destination storage it can update.
-- **MIR/runtime:** own transition history, delay selection, scheduling, and
-  pulse filtering in a shared runtime primitive. Instance state is allocated
-  with the instance, not in unit-global storage.
+- **slang / AST-to-HIR:** collect the whole specify block before lowering
+  members, so output pulse declarations and associated `ifnone` paths can be
+  validated independent of walker order. Lower resolved `TimingPathSymbol`
+  terminal vectors, edge-source/data expression, condition, edge qualifiers,
+  path polarity, delay expressions, `PulseStyleSymbol`, and PATHPULSE specparams.
+  Resolve interface terminals using elaborated direction and port identity.
+  Preserve source spans and explicitly refuse unsupported combinations.
+- **HIR:** hold immutable path declarations and pulse policy per specialized
+  unit. Represent terminal mapping, normalized transition delay values,
+  conditions, distributed-route metadata, and source dependencies explicitly.
+  Do not encode a path by attaching its delay to an arbitrary continuous
+  assignment. Unit data may be shared; runtime history may not.
+- **HIR-to-MIR:** materialize each elaborated instance's path operation and
+  terminal references. Register dependencies on every source, condition, and
+  destination route. Bind declared destinations to their internal driven
+  net/variable without changing the functional driver graph.
+- **MIR/runtime:** own source history, simultaneous-time active-path selection,
+  destination transition normalization, scheduled updates, pulse queues, and
+  cancellation in a shared runtime primitive. Allocate mutable state per
+  instance and use one tested transition-table implementation.
 - **LLVM and C++ backends:** mechanically emit the same MIR operations. No
   transition table, path arbitration, or pulse decision is duplicated in either
   backend.
@@ -102,8 +158,8 @@ both backend results, and remaining gaps below. Required build command:
 
 | Commit | LRM clauses | Build | LLVM | C++ | Remaining gaps |
 |---|---|---|---|---|---|
-| `ca0f32abba` planning baseline | §§30.4–30.7; §25.6 as applicable | `bazel build //:lyra --jobs=4` passed; `bazel-bin/lyra --version` = `ca0f32abba1445839a30e5caa06903bb7ebb4d16` | Existing refusal before implementation | Existing refusal before implementation | All path behavior |
-| Scalar smoke (next local commit) | §30.4 path declaration; §30.5 delay application (single scalar case) | `bazel build //:lyra --jobs=4` passed; version matched implementation HEAD `ca0f32abba1445839a30e5caa06903bb7ebb4d16` | `bazel-bin/lyra run --backend llvm conformance/cases/30_specify_blocks/module_path_delays_its_output/main.sv` passed, exit 0 | Same with `--backend cpp`, passed, exit 0 | Only a one-bit direct parallel path with one delay and no condition, edge qualifier, polarity, distributed delay, or pulse control. No source transition history or path-specific per-instance state yet. Edge-sensitive path remains refused; refusal test passed via `bazel test //tests:refusal_tests --jobs=4 --test_filter=30_specify_blocks.module_path --test_output=errors` (exit 0). |
+| `ca0f32abba` planning baseline | §§30.4–30.7; §25.6; Annex A.7.1–A.7.4 | `bazel build //:lyra --jobs=4` passed; version `ca0f32abba1445839a30e5caa06903bb7ebb4d16` | Existing refusal before implementation | Existing refusal before implementation | All path behavior |
+| `09b9c3fb1` scalar smoke | §§30.4.2, 30.5, 30.6 | `bazel build //:lyra --jobs=4` passed; executable version matched pre-code HEAD `ca0f32abba1445839a30e5caa06903bb7ebb4d16` | Existing scalar fixture passed, exit 0 | Existing scalar fixture passed, exit 0 | Single unconditional one-bit parallel path and one delay matched to a direct input-to-output continuous assignment. It does not implement source-history selection or path runtime state. Edge-sensitive form remains refused and its targeted refusal test passed, exit 0. |
 
 The scalar smoke uses the existing continuous-assignment delay field and shared
 continuous-assignment runtime path. That is a deliberately narrow checkpoint,
@@ -112,10 +168,10 @@ implemented. Detailed logs, including commands and exit codes, are saved under
 `/home/chlu/lyra-specify-experiment-caab7/` outside the repository; the
 checkpoint log is `smoke-scalar-checkpoint.log`.
 
-Before implementing transition-table selection, pulse rejection/cancellation,
-and path/distributed-delay composition, verify the exact applicable wording and
-tables in IEEE 1800-2023 §§30.5–30.7. Those normative pages were not available
-in the checkout or workspace during this checkpoint. Do not infer those rules
-from another simulator. The implementation remains explicitly incomplete until
-the clauses are checked against the standard and conformance cases.
+The next implementation checkpoint must replace the temporary continuous
+assignment delay shortcut with explicit immutable path declarations and shared
+runtime path state. No general path form is considered implemented until tests
+assert the exact `$time` of each scheduled destination event on both backends.
+Unimplemented path combinations and invocation controls must keep explicit
+refusals.
 
