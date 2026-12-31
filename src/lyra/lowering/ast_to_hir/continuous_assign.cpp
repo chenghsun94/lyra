@@ -108,7 +108,7 @@ auto StructuralScopeLowerer::BuildContinuousAssign(
       .writes = std::move(writes)};
 }
 
-auto StructuralScopeLowerer::LowerScalarPathDelay(
+auto StructuralScopeLowerer::LowerDirectParallelPathDelay(
     const slang::ast::ContinuousAssignSymbol& sym, WalkFrame frame)
     -> diag::Result<std::optional<hir::Delay3>> {
   const auto& assignment =
@@ -131,15 +131,16 @@ auto StructuralScopeLowerer::LowerScalarPathDelay(
     if (inputs.size() != 1 || outputs.size() != 1 ||
         terminal(*inputs.front()) != source ||
         terminal(*outputs.front()) != destination ||
-        inputs.front()->type->getBitWidth() != 1 ||
-        outputs.front()->type->getBitWidth() != 1 ||
+        inputs.front()->type->getBitWidth() !=
+            outputs.front()->type->getBitWidth() ||
         path->connectionKind !=
             slang::ast::TimingPathSymbol::ConnectionKind::Parallel) {
       continue;
     }
 
-    // The first checkpoint handles the unconditional, unqualified scalar
-    // path with one transition-independent delay and no distributed delay.
+    // This checkpoint handles an unconditional parallel path from a direct
+    // input-to-output continuous assignment, with one transition-independent
+    // delay and no distributed delay.
     if (path->isStateDependent || path->getConditionExpr() != nullptr ||
         path->edgeIdentifier != slang::ast::EdgeKind::None ||
         path->edgePolarity != slang::ast::TimingPathSymbol::Polarity::Unknown ||
@@ -181,7 +182,7 @@ auto StructuralScopeLowerer::LowerContinuousAssign(
   auto rhs_or = LowerExpr(assign.right(), frame);
   if (!rhs_or) return std::unexpected(std::move(rhs_or.error()));
 
-  auto path_delay = LowerScalarPathDelay(sym, frame);
+  auto path_delay = LowerDirectParallelPathDelay(sym, frame);
   if (!path_delay) return std::unexpected(std::move(path_delay.error()));
   if (path_delay->has_value()) {
     auto built = BuildContinuousAssign(
