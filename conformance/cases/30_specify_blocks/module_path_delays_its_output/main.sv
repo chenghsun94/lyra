@@ -15,8 +15,16 @@ module Top;
   logic a;
   wire y;
   bit finished;
+  bit saw_rise;
 
   Buffer b(.a(a), .y(y));
+
+  always @(y) begin
+    if (y === 1'b1) begin
+      if ($time !== 15) $fatal(1, "y rose at %0t, expected 15", $time);
+      saw_rise = 1'b1;
+    end
+  end
 
   initial begin
     a = 1'b0;
@@ -31,6 +39,7 @@ module Top;
 
   final begin
     if (finished !== 1'b1) $fatal(1, "the checks did not all run");
+    if (saw_rise !== 1'b1) $fatal(1, "the output rise was not observed");
     $display("All checks passed");
   end
 endmodule
