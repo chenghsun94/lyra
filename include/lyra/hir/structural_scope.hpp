@@ -33,6 +33,7 @@
 #include "lyra/hir/foreign_export.hpp"
 #include "lyra/hir/foreign_import_id.hpp"
 #include "lyra/hir/gate_instance.hpp"
+#include "lyra/hir/module_path.hpp"
 #include "lyra/hir/owned_child_step.hpp"
 #include "lyra/hir/procedural_body.hpp"
 #include "lyra/hir/procedural_scope.hpp"
@@ -577,6 +578,9 @@ struct DataPortConnection {
   std::variant<ExprId, LeftUnconnected> peer;
   std::vector<StaticPrefix> sensitivity;
   std::vector<StaticPrefix> writes;
+  // References an immutable declaration in the instantiated unit's signature.
+  // Runtime history and pending transitions are generated per instance.
+  std::optional<ModulePathRef> module_path;
 
   auto operator==(const DataPortConnection&) const -> bool = default;
 };
@@ -852,6 +856,7 @@ struct StructuralScope {
   base::Registry<InstanceMemberDecl, InstanceMemberId> instance_members;
   base::Registry<InterfacePortDecl, InterfacePortId> interface_ports;
   base::Arena<PortConnection, PortConnectionId> port_connections;
+  base::Arena<ModulePathDecl, ModulePathId> module_paths;
   // The positions of nets this scope's constructs place in one resolution. A
   // plain list rather than an arena because nothing names one: no reference
   // reaches a join, and what it states is already complete when it is recorded.

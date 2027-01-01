@@ -136,7 +136,8 @@ auto UnconnectedInputConnection(
       .endpoint = std::move(landing.endpoint),
       .peer = hir::LeftUnconnected{.pull = pull},
       .sensitivity = {},
-      .writes = std::move(landing.writes)};
+      .writes = std::move(landing.writes),
+      .module_path = std::nullopt};
 }
 
 auto PortDefault(

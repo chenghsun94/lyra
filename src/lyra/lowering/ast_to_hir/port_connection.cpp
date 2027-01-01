@@ -414,6 +414,20 @@ auto ConnectDataPort(
   }
 
   const support::PortDirection direction = data.direction;
+  const std::optional<hir::ModulePathRef> module_path = [&]()
+      -> std::optional<hir::ModulePathRef> {
+    if (direction != support::PortDirection::kOutput) return std::nullopt;
+    const auto& paths = hir::DesignElementOf(*child.signature).module_paths;
+    for (std::uint32_t i = 0; i < paths.size(); ++i) {
+      if (paths[i].destination_port == declared.name) {
+        return hir::ModulePathRef{
+            .unit_name = child.signature->unit_name,
+            .declaration = i,
+            .timing = paths[i]};
+      }
+    }
+    return std::nullopt;
+  }();
   hir::PortEndpoint endpoint;
   hir::ExprId peer{};
   std::vector<hir::StaticPrefix> sensitivity;
@@ -470,7 +484,10 @@ auto ConnectDataPort(
       auto merges = PortMerges(
           unit_lowerer, *port, parts, *child.instance, *target, span);
       if (!merges) return std::unexpected(std::move(merges.error()));
-      if (*merges) return join(*target);
+      // A specified module path is a timing boundary across this output port,
+      // so its functional net connection must remain a scheduled drive rather
+      // than be folded into a zero-delay net join (LRM 30.4, 30.6).
+      if (*merges && !module_path.has_value()) return join(*target);
       // The connection observes each of the child's internal signals whole on
       // any change, and writes the parent-side target.
       endpoint = hir::PortCellEndpoint{.cell = port_ref()};
@@ -534,7 +551,8 @@ auto ConnectDataPort(
               .endpoint = std::move(endpoint),
               .peer = peer,
               .sensitivity = std::move(sensitivity),
-              .writes = std::move(writes)}});
+              .writes = std::move(writes),
+              .module_path = module_path}});
   return {};
 }
 

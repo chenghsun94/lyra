@@ -166,7 +166,8 @@ void OmitEveryInput(
                     imported, scope_class, *port.default_value, onto_top(),
                     span)),
             .sensitivity = {},
-            .writes = std::move(landing.writes)};
+            .writes = std::move(landing.writes),
+            .module_path = std::nullopt};
       };
       hir::DataPortConnection connection =
           port.default_value.has_value()

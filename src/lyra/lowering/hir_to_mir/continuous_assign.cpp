@@ -43,6 +43,7 @@
 #include "lyra/lowering/hir_to_mir/process_code.hpp"
 #include "lyra/lowering/hir_to_mir/runtime_call.hpp"
 #include "lyra/lowering/hir_to_mir/self_ref.hpp"
+#include "lyra/lowering/hir_to_mir/select_position.hpp"
 #include "lyra/lowering/hir_to_mir/sensitivity_wait.hpp"
 #include "lyra/lowering/hir_to_mir/snapshot_local.hpp"
 #include "lyra/lowering/hir_to_mir/synthesized_body.hpp"
@@ -406,6 +407,7 @@ auto GivesItsSourceAsItIs(const ContinuousDrive& drive) -> bool {
        drive.strength.strength1 == support::StrengthLevel::kHighImpedance);
   return std::holds_alternative<hir::ExprId>(drive.source) &&
          !drive.delay.has_value() &&
+         !drive.module_path.has_value() &&
          RunsInActiveRegionSet(drive.evaluated_in) && !output_at_high_impedance;
 }
 
@@ -591,6 +593,39 @@ auto AppendArm(
                       .target = support::BuiltinFn::kTimerArm,
                       .receiver = FieldOfSelf(unit, frame, block, timer)},
                   {*ticks, precision_power}, unit.builtins.void_type))});
+  return {};
+}
+
+auto AppendDriveArm(
+    const StructuralScopeLowerer& lowerer, const WalkFrame& frame,
+    const std::optional<hir::Delay3>& delay,
+    const std::optional<hir::ModulePathDecl>& module_path,
+    TransitionOf transition, const ClassField& timer, mir::ExprId changed_to)
+    -> diag::Result<void> {
+  if (!module_path) {
+    if (!delay) {
+      throw InternalError("AppendDriveArm: delayed drive has no timing data");
+    }
+    return AppendArm(lowerer, frame, *delay, transition, timer, changed_to);
+  }
+  mir::CompilationUnit& unit = lowerer.Owner().Unit();
+  mir::Builder block = frame.Builder();
+  const mir::ExprId amount =
+      mir::BuildIntLiteral(unit, block, module_path->delay_amount);
+  const mir::ExprId ticks =
+      BuildDelayTicks(unit, block, amount, module_path->resolution);
+  const mir::ExprId precision = mir::BuildMachineIntLiteral(
+      unit, block,
+      std::int64_t{module_path->resolution.precision_power});
+  block.AppendStmt(
+      mir::ExprStmt{
+          .expr = block.Add(
+              mir::MakeRuntimeCall(
+                  unit, block,
+                  mir::Direct{
+                      .target = support::BuiltinFn::kTimerArm,
+                      .receiver = FieldOfSelf(unit, frame, block, timer)},
+                  {ticks, precision}, unit.builtins.void_type))});
   return {};
 }
 
@@ -829,13 +864,16 @@ class ContinuousDriveLowerer {
   // The fields of the drive carrying `delay`, with its timer bound in
   // `entry_frame`'s block and the evaluation at time zero scheduled.
   [[nodiscard]] auto AppendFirstScheduled(
-      const WalkFrame& entry_frame, const hir::Delay3& delay) const
+      const WalkFrame& entry_frame,
+      const std::optional<hir::Delay3>& delay,
+      const std::optional<hir::ModulePathDecl>& module_path) const
       -> diag::Result<ScheduledFields>;
 
   // `wait on reads;` then each new value scheduled, appended to
   // `body_frame`'s block.
   [[nodiscard]] auto AppendRescheduled(
-      const WalkFrame& body_frame, const hir::Delay3& delay,
+      const WalkFrame& body_frame, const std::optional<hir::Delay3>& delay,
+      const std::optional<hir::ModulePathDecl>& module_path,
       const ScheduledFields& scheduled) const -> diag::Result<void>;
 
   // What was last scheduled, read where `frame` stands.
@@ -1210,7 +1248,9 @@ void ContinuousDriveLowerer::Schedule(
 // of those driving its output alike, so that a change of either that leaves
 // what it drives as it was puts nothing off either.
 auto ContinuousDriveLowerer::AppendFirstScheduled(
-    const WalkFrame& entry_frame, const hir::Delay3& delay) const
+    const WalkFrame& entry_frame,
+    const std::optional<hir::Delay3>& delay,
+    const std::optional<hir::ModulePathDecl>& module_path) const
     -> diag::Result<ScheduledFields> {
   mir::CompilationUnit& unit = Unit();
   mir::Builder entry = entry_frame.Builder();
@@ -1249,8 +1289,9 @@ auto ContinuousDriveLowerer::AppendFirstScheduled(
   // assignment with no delay stores it whatever it is. What it schedules that
   // the driver already gives lands as no change.
   Schedule(entry_frame, scheduled, first);
-  if (auto armed = AppendArm(
-          *lowerer_, entry_frame, delay, drive_->transition, scheduled.timer,
+  if (auto armed = AppendDriveArm(
+          *lowerer_, entry_frame, delay, module_path, drive_->transition,
+          scheduled.timer,
           OutputValue(unit, entry, ReadScheduled(entry_frame, scheduled)));
       !armed) {
     return std::unexpected(std::move(armed.error()));
@@ -1259,7 +1300,8 @@ auto ContinuousDriveLowerer::AppendFirstScheduled(
 }
 
 auto ContinuousDriveLowerer::AppendRescheduled(
-    const WalkFrame& body_frame, const hir::Delay3& delay,
+    const WalkFrame& body_frame, const std::optional<hir::Delay3>& delay,
+    const std::optional<hir::ModulePathDecl>& module_path,
     const ScheduledFields& scheduled) const -> diag::Result<void> {
   mir::CompilationUnit& unit = Unit();
   mir::Builder body = body_frame.Builder();
@@ -1293,8 +1335,8 @@ auto ContinuousDriveLowerer::AppendRescheduled(
   mir::Builder rescheduled_builder = body.Into(rescheduled);
   const WalkFrame rescheduled_frame = body_frame.WithBlock(&rescheduled);
   Schedule(rescheduled_frame, scheduled, ReadLocals(rescheduled_builder, held));
-  if (auto armed = AppendArm(
-          *lowerer_, rescheduled_frame, delay, drive_->transition,
+  if (auto armed = AppendDriveArm(
+          *lowerer_, rescheduled_frame, delay, module_path, drive_->transition,
           scheduled.timer,
           OutputValue(
               unit, rescheduled_builder,
@@ -1308,14 +1350,15 @@ auto ContinuousDriveLowerer::AppendRescheduled(
 
 auto ContinuousDriveLowerer::AppendBody(const WalkFrame& entry_frame) const
     -> diag::Result<void> {
-  if (const std::optional<hir::Delay3>& delay = drive_->delay;
-      delay.has_value()) {
-    auto scheduled = AppendFirstScheduled(entry_frame, *delay);
+  if (drive_->delay.has_value() || drive_->module_path.has_value()) {
+    auto scheduled = AppendFirstScheduled(
+        entry_frame, drive_->delay, drive_->module_path);
     if (!scheduled) return std::unexpected(std::move(scheduled.error()));
     if (auto looped = AppendForever(
             entry_frame,
             [&](const WalkFrame& body_frame) {
-              return AppendRescheduled(body_frame, *delay, *scheduled);
+              return AppendRescheduled(
+                  body_frame, drive_->delay, drive_->module_path, *scheduled);
             });
         !looped) {
       return looped;
@@ -1344,7 +1387,7 @@ auto ContinuousDriveLowerer::BuildBody(const WalkFrame& ctor_frame) const
 auto ContinuousDriveLowerer::BuildSummary(const WalkFrame& ctor_frame) const
     -> diag::Result<std::optional<mir::ConstantId>> {
   UnitLowerer& unit_lowerer = lowerer_->Owner();
-  if (drive_->delay.has_value() ||
+  if (drive_->delay.has_value() || drive_->module_path.has_value() ||
       !unit_lowerer.ProcessHints().States(support::ProcessHint::kWrites)) {
     return std::nullopt;
   }
@@ -1372,6 +1415,7 @@ auto ContinuousDriveLowerer::BuildDemanded(const WalkFrame& ctor_frame) const
   const auto* source = std::get_if<hir::ExprId>(&drive_->source);
   const hir::ExpressionArenas& code = lowerer_->HirScope().code;
   if (source == nullptr || drive_->delay.has_value() ||
+      drive_->module_path.has_value() ||
       !hints.States(support::ProcessHint::kWrites) ||
       !hints.States(support::ProcessHint::kDemanded) ||
       !OnlyAccessesStorage(unit_lowerer.Hir(), code, *source)) {
@@ -1453,9 +1497,84 @@ auto LowerContinuousAssign(
                             ? TransitionOf::kOutput
                             : TransitionOf::kGivenValue,
           .delay = src.delay,
+          .module_path = std::nullopt,
           .sensitivity = src.sensitivity_list,
           .writes = std::span<const hir::StaticPrefix>(src.writes),
           .evaluated_in = evaluated_in});
+}
+
+auto LowerModulePathConnection(
+    const StructuralScopeLowerer& lowerer, const WalkFrame& ctor_frame,
+    const WalkFrame& resolve_frame, const WalkFrame& init_frame,
+    const hir::ContinuousAssign& connection,
+    support::ScopeExecution evaluated_in,
+    const hir::ModulePathDecl& module_path)
+    -> diag::Result<std::vector<LoweredDrive>> {
+  const hir::StructuralScope& hir_scope = lowerer.HirScope();
+  const hir::Expr& hir_lhs = hir_scope.code.exprs.Get(connection.lhs);
+  const hir::Expr& hir_rhs = hir_scope.code.exprs.Get(connection.rhs);
+  ExprLowerer expr_lowerer = lowerer.Expressions();
+  auto whole_or = LowerLvalue(expr_lowerer, hir_lhs, resolve_frame);
+  if (!whole_or) return std::unexpected(std::move(whole_or.error()));
+  const mir::CompilationUnit& unit = lowerer.Owner().Unit();
+  const mir::IntegralType whole_type =
+      unit.types.Get(whole_or->type).Integral();
+  if (whole_type.bit_width == 0) {
+    return diag::Fail(
+        connection.span, diag::DiagCode::kUnsupportedPortConnectionForm,
+        "zero-width module-path destinations are not yet supported");
+  }
+  const mir::TypeId bit_type = mir::PackedVectorOf(
+      lowerer.Owner().Unit().types, 1, whole_type.state_kind);
+  std::vector<LoweredDrive> drives;
+  drives.reserve(whole_type.bit_width);
+  for (std::uint64_t bit = 0; bit < whole_type.bit_width; ++bit) {
+    const auto source = BuiltDrive{
+        .value = [&, bit](const WalkFrame& frame)
+            -> diag::Result<mir::ExprId> {
+          auto lowered = expr_lowerer.LowerExpr(hir_rhs, frame);
+          if (!lowered) return std::unexpected(std::move(lowered.error()));
+          mir::Builder block = frame.Builder();
+          const mir::ExprId value = block.Add(*std::move(lowered));
+          const mir::ExprId start = BuildConstantPosition(
+              unit, block, static_cast<std::int64_t>(bit));
+          return block.Slice(value, start, bit_type);
+        },
+        .enable = std::nullopt};
+    const DriveDestination destination = [&, bit](const WalkFrame& frame)
+        -> diag::Result<Lvalue> {
+      ExprLowerer at = lowerer.Expressions();
+      auto whole = LowerLvalue(at, hir_lhs, frame);
+      if (!whole) return std::unexpected(std::move(whole.error()));
+      mir::Builder block = frame.Builder();
+      const mir::ExprId start = BuildConstantPosition(
+          unit, block, static_cast<std::int64_t>(bit));
+      Lvalue selected{
+          .form = LvalueSlice{
+              .join = LvalueJoin{
+                  .operands = {std::move(*whole)}, .kind = PackedJoin{}},
+              .start = start},
+          .type = bit_type,
+          .source_type = hir_lhs.type,
+          .span = connection.span};
+      return selected;
+    };
+    ContinuousDrive drive{
+        .destination = destination,
+        .source = source,
+        .strength = connection.strength,
+        .transition = TransitionOf::kOutput,
+        .delay = std::nullopt,
+        .module_path = module_path,
+        .sensitivity = connection.sensitivity_list,
+        .writes = std::span<const hir::StaticPrefix>(connection.writes),
+        .evaluated_in = evaluated_in};
+    auto lowered = LowerContinuousDrive(
+        lowerer, ctor_frame, resolve_frame, init_frame, drive);
+    if (!lowered) return std::unexpected(std::move(lowered.error()));
+    drives.push_back(std::move(*lowered));
+  }
+  return drives;
 }
 
 auto LowerContinuousDrive(

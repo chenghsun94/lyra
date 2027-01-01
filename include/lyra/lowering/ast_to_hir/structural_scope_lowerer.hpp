@@ -277,9 +277,7 @@ class StructuralScopeLowerer : public ExprLowerer {
   // The narrow scalar path case this checkpoint can apply to a continuous
   // assignment's driver. All other path declarations remain explicitly
   // refused after the scope walk.
-  auto LowerDirectParallelPathDelay(
-      const slang::ast::ContinuousAssignSymbol& sym, WalkFrame frame)
-      -> diag::Result<std::optional<hir::Delay3>>;
+  void LowerModulePathDeclarations(WalkFrame frame);
   void CollectTimingPaths(const slang::ast::Scope& scope);
   void RefuseUnloweredTimingPaths(WalkFrame frame);
   // A continuous assignment to `lhs`, already lowered, writing `writes` each

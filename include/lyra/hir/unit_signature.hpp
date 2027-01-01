@@ -17,6 +17,7 @@
 #include "lyra/hir/class_registry.hpp"
 #include "lyra/hir/covergroup.hpp"
 #include "lyra/hir/covergroup_ref.hpp"
+#include "lyra/hir/module_path.hpp"
 #include "lyra/hir/namespace.hpp"
 #include "lyra/hir/published_callable.hpp"
 #include "lyra/hir/published_covergroup.hpp"
@@ -110,6 +111,9 @@ struct PublishedDesignElement {
   // parts in step with them rather than searching for each, so the two cannot
   // disagree about which point is which.
   std::vector<PortDecl> ports;
+  // Immutable per-unit timing declarations. Instance connections carry only a
+  // reference to one of these; mutable path history belongs to each instance.
+  std::vector<ModulePathDecl> module_paths;
   // What an input an instance leaves unconnected is pulled to, which the
   // directive in force where the element was written says (LRM 22.9).
   support::UnconnectedDrive unconnected_drive =

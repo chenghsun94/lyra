@@ -10,6 +10,7 @@
 #include "lyra/hir/continuous_assign.hpp"
 #include "lyra/hir/delay3.hpp"
 #include "lyra/hir/expr_id.hpp"
+#include "lyra/hir/module_path.hpp"
 #include "lyra/hir/timing.hpp"
 #include "lyra/lowering/hir_to_mir/process_code.hpp"
 #include "lyra/lowering/hir_to_mir/sensitivity_wait.hpp"
@@ -37,6 +38,17 @@ auto LowerContinuousAssign(
     const WalkFrame& resolve_frame, const WalkFrame& init_frame,
     const hir::ContinuousAssign& src, support::ScopeExecution evaluated_in)
     -> diag::Result<LoweredDrive>;
+
+// Lowers one module-path timing declaration as one independent bit driver per
+// destination position. Every bit driver uses the normal lvalue attachment,
+// net resolution, and per-instance timer path.
+auto LowerModulePathConnection(
+    const StructuralScopeLowerer& lowerer, const WalkFrame& ctor_frame,
+    const WalkFrame& resolve_frame, const WalkFrame& init_frame,
+    const hir::ContinuousAssign& connection,
+    support::ScopeExecution evaluated_in,
+    const hir::ModulePathDecl& module_path)
+    -> diag::Result<std::vector<LoweredDrive>>;
 
 // What a drive's transitions are transitions of.
 enum class TransitionOf : std::uint8_t {
@@ -80,6 +92,7 @@ struct ContinuousDrive {
   support::DriveStrength strength;
   TransitionOf transition;
   std::optional<hir::Delay3> delay;
+  std::optional<hir::ModulePathDecl> module_path = std::nullopt;
   std::span<const hir::StaticPrefix> sensitivity;
   DriveWrites writes;
   support::ScopeExecution evaluated_in;

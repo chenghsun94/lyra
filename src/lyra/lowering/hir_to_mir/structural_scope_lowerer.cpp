@@ -2317,10 +2317,22 @@ auto InstallDataPortConnection(
           ? hir::ExecutionOf(unit_lowerer.Hir().definition)
           : hir::ExecutionOf(
                 hir_scope.instance_members.Get(pc.instance.names).instantiated);
-  auto method_or = LowerContinuousAssign(
-      lowerer, frame.WithSpan(assign.span), resolve_frame.WithSpan(assign.span),
-      init_frame.WithSpan(assign.span), assign, evaluated_in);
-  if (!method_or) return std::unexpected(std::move(method_or.error()));
+  std::vector<LoweredDrive> drives;
+  if (data.module_path.has_value()) {
+    auto lowered = LowerModulePathConnection(
+        lowerer, frame.WithSpan(assign.span),
+        resolve_frame.WithSpan(assign.span), init_frame.WithSpan(assign.span),
+        assign, evaluated_in, data.module_path->timing);
+    if (!lowered) return std::unexpected(std::move(lowered.error()));
+    drives = std::move(*lowered);
+  } else {
+    auto method_or = LowerContinuousAssign(
+        lowerer, frame.WithSpan(assign.span),
+        resolve_frame.WithSpan(assign.span), init_frame.WithSpan(assign.span),
+        assign, evaluated_in);
+    if (!method_or) return std::unexpected(std::move(method_or.error()));
+    drives.push_back(std::move(*method_or));
+  }
   mir::ExprId runs_as = CreatingInstance(unit_lowerer, activate_frame);
   if (!is_input) {
     auto child = BuildRouteWalk(
@@ -2331,9 +2343,13 @@ auto InstallDataPortConnection(
         activate_frame.Builder(), child->expr,
         unit_lowerer.Unit().builtins.scope_ptr);
   }
-  AppendDriverRegistration(
-      unit_lowerer, activate_frame, frame.current_class.id, runs_as,
-      *std::move(method_or), pc.span, Unnamed("port connection"));
+  for (LoweredDrive& drive : drives) {
+    AppendDriverRegistration(
+        unit_lowerer, activate_frame, frame.current_class.id, runs_as,
+        std::move(drive), pc.span,
+        Unnamed(data.module_path.has_value() ? "module path bit"
+                                             : "port connection"));
+  }
   return {};
 }
 

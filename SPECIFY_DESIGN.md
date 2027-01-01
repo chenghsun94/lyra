@@ -168,6 +168,7 @@ both backend results, and remaining gaps below. Required build command:
 | `a01146f02` one-delay four-state smoke | §30.5.1, Tables 30-2 and 30-3 | `bazel build //:lyra --jobs=4` passed; executable version `4f9ed0242c871fa24dc29f4d08d08f0288dd1030` | Targeted `llvm_tests` case passed, exit 0 | Targeted `cpp_tests` case passed with `--config=nightly`, exit 0 | Confirms timestamps for 0→X, X→Z, Z→1 with a single delay expression. It does not yet test distinct per-transition delays or generalized path selection. |
 | `abd85034e` one-delay parallel vector | §§30.4.5, 30.5.1 | Build and both original whole-vector tests passed | Original simultaneous whole-vector fixture passed | Original simultaneous whole-vector fixture passed | Superseded by the staggered-bit reproducer below: this implementation cancels independent bit updates because the whole vector shares one continuous-assignment timer. The vector path is withdrawn and must be explicitly refused until independent per-bit scheduling passes. |
 | `7f5f81076` refuse pulse controls | §30.7, Annex A.7.1 | `bazel build //:lyra --jobs=4` passed; version matched HEAD `7f5f81076cf08bfd6ec1d03e50f6d326a2a442da` | Existing scalar/vector regressions passed, exit 0; pulse-controlled path exited 1 with explicit unsupported-form diagnostic | Same results on C++ | Adds no pulse behavior. A path in a scope declaring `pulsestyle_*`, `showcancelled`/`noshowcancelled`, or `PATHPULSE$` is now explicitly refused instead of inheriting the single-delay shortcut. Pulse filtering and invocation controls remain unimplemented. |
+| Local standalone path and bit scheduling checkpoint | §§30.4.2, 30.4.5, 30.5.1, 30.6, 30.7 | `bazel build //:lyra --jobs=4` passed; `bazel-bin/lyra --version` matched pre-commit HEAD `5cbd1dc88a28ef0c9989d4538210ff08945414ed` | Direct wire, X/Z, staggered vector, inversion, independent instances, short pulse: pass, exit 0 | Same six pass, exit 0 | Only one-delay unconditional parallel paths with a single undelayed functional driver sourced by the declared input are accepted. Edge/conditional/ifnone/polarity/full paths, 1/2/3/6/12 normalization, min/typ/max selection, distributed-delay comparison, pulse controls and interface terminals remain refused or unsupported. |
 
 The scalar and vector smoke checkpoints temporarily use the existing
 continuous-assignment delay field and shared continuous-assignment runtime
@@ -232,10 +233,72 @@ Until the direct wire, inverted output, staggered-bit, independent-instance,
 and short-pulse boundary tests pass on both backends, no additional path forms
 are accepted. Pulse-control forms continue to have separate refusal coverage.
 
-The next implementation checkpoint must replace the temporary continuous
-assignment delay shortcut with explicit immutable path declarations and shared
-runtime path state. No general path form is considered implemented until tests
-assert the exact `$time` of each scheduled destination event on both backends.
-Unimplemented path combinations and invocation controls must keep explicit
-refusals.
+### Standalone path and per-bit scheduling checkpoint
+
+The implementation now carries specify timing outside the functional
+continuous assignment. `LowerDirectParallelPathDelay` has been removed. The
+AST-to-HIR layer validates a narrow unconditional parallel declaration and
+stores a `ModulePathDecl` with source/destination port names, constant delay,
+time resolution, and source span. `PublishSignature` publishes the immutable
+unit-level declarations once so an instantiation can bind the destination
+port. `DataPortConnection` records that binding. When a specified output would
+otherwise be collapsed as a net join, the port lowerer preserves a scheduled
+port drive; paths without a declaration keep the ordinary net-join behavior.
+
+HIR-to-MIR lowers that output connection into one existing continuous-drive
+operation per destination bit. Each bit gets its own pending value and timer
+inside the instantiated child scope. The operations use the existing
+port-cell endpoint, driver registration, and net/port resolution contracts;
+the internal functional assignment remains unchanged and no external output
+is assigned around resolution. Both backends consume the same lowered
+operations. Inertial rescheduling rejects the short pulse in this supported
+one-delay case.
+
+This is a deliberately narrow first runtime slice. The generic per-bit drive
+scheduler is shared by the two backends, but there is not yet a general path
+arbitration primitive: source-transition history, simultaneous-source
+eligibility, transition-specific delay lookup, conditional path selection,
+and PATHPULSE threshold processing have not been implemented. Do not infer
+those features from the current pulse rejection case. `tests/paths/{llvm,cpp}.yaml`
+no longer classifies the staggered vector fixture as a refusal; the five
+independent pulse-control refusal fixtures remain intact.
+
+Observed traces, identical on LLVM and C++:
+
+```text
+module_path_delays_its_output: All checks passed (output rise asserted at 15)
+module_path_single_delay_xz_transitions: All checks passed (X@13, Z@23, 1@33)
+module_path_parallel_vector_single_delay:
+  TRACE time=4 y=0000
+  TRACE time=14 y=0001
+  TRACE time=15 y=0011
+  TRACE time=16 y=0111
+  TRACE time=17 y=1111
+module_path_inverted_output:
+  TRACE time=3 y=1
+  TRACE time=8 y=0
+module_path_two_instances:
+  TRACE first time=8 y0=1
+  TRACE second time=13 y1=1
+module_path_short_pulse_rejected:
+  TRACE time=4 y=0
+```
+
+Each of the six positive cases exited 0 on both backends. Each independent
+`pulsestyle_ondetect`, `pulsestyle_onevent`, `showcancelled`,
+`noshowcancelled`, and `PATHPULSE$` refusal source exited 1 on both backends
+with `this module path form is not yet supported`. No behavior beyond these
+asserted forms is accepted. The exact commands used were:
+
+```text
+bazel build //:lyra --jobs=2
+bazel-bin/lyra run --backend llvm conformance/cases/30_specify_blocks/<case>/main.sv
+bazel-bin/lyra run --backend cpp conformance/cases/30_specify_blocks/<case>/main.sv
+bazel-bin/lyra run --backend llvm tests/refusals/30_specify_blocks/<pulse-case>.sv
+bazel-bin/lyra run --backend cpp tests/refusals/30_specify_blocks/<pulse-case>.sv
+```
+
+The preceding staggered-bit reproduction remains in the vector fixture as a
+regression with five exact output observations. The old failure trace is
+preserved in `/home/chlu/lyra-specify-experiment-caab7/staggered-baseline-traces.log`.
 

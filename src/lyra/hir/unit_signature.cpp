@@ -335,6 +335,7 @@ void VerifyPublishesAsItsUnit(
           [&](const PublishedDesignElement& element,
               const PublishedDesignElement& built) {
             if (element.unconnected_drive != built.unconnected_drive ||
+                element.module_paths != built.module_paths ||
                 ImportScopeClass(from_unit, element.instance_class) !=
                     ImportScopeClass(from_lowering, built.instance_class) ||
                 ImportTypes(from_unit, element.handed) !=

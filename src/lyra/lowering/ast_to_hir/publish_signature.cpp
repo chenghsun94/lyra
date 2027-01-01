@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <expected>
 #include <format>
+#include <functional>
 #include <iterator>
 #include <optional>
 #include <ranges>
@@ -28,6 +29,7 @@
 #include <slang/ast/symbols/MemberSymbols.h>
 #include <slang/ast/symbols/ParameterSymbols.h>
 #include <slang/ast/symbols/PortSymbols.h>
+#include <slang/ast/symbols/SpecifySymbols.h>
 #include <slang/ast/symbols/SubroutineSymbols.h>
 #include <slang/ast/symbols/ValueSymbol.h>
 #include <slang/ast/symbols/VariableSymbols.h>
@@ -83,6 +85,7 @@
 #include "lyra/lowering/ast_to_hir/scope_members.hpp"
 #include "lyra/lowering/ast_to_hir/statement/timing.hpp"
 #include "lyra/lowering/ast_to_hir/subroutine_decl.hpp"
+#include "lyra/lowering/ast_to_hir/time_resolution.hpp"
 #include "lyra/lowering/ast_to_hir/unit_grouping.hpp"
 #include "lyra/lowering/ast_to_hir/unit_identity.hpp"
 #include "lyra/lowering/ast_to_hir/unit_lowerer.hpp"
@@ -463,6 +466,7 @@ auto UnitLowerer::PublishSignature(const BlockClassConsumer* block_classes)
   auto& element = signature_.unit.emplace<hir::PublishedDesignElement>(
       hir::PublishedDesignElement{
           .ports = {},
+          .module_paths = {},
           .unconnected_drive = definition->unconnected_drive,
           .handed = {},
           .instance_class = {},
@@ -595,6 +599,70 @@ auto UnitLowerer::PublishSignature(const BlockClassConsumer* block_classes)
                 hir::InterfacePortPart{.member = member_of(*member)}}},
             .default_value = std::nullopt});
   }
+
+  // LRM 30.4: immutable module-path declarations are published once with the
+  // design element. Consumers bind these terminal names to each instance's
+  // port routes; no per-instance scheduling state is part of the signature.
+  std::function<void(const slang::ast::Scope&)> publish_paths =
+      [&](const slang::ast::Scope& in_scope) {
+        for (const slang::ast::Symbol& member : OwnMembersOf(in_scope)) {
+          if (const auto* path =
+                  member.as_if<slang::ast::TimingPathSymbol>()) {
+            const auto inputs = path->getInputs();
+            const auto outputs = path->getOutputs();
+            if (inputs.size() != 1 || outputs.size() != 1 ||
+                path->connectionKind !=
+                    slang::ast::TimingPathSymbol::ConnectionKind::Parallel ||
+                path->isStateDependent || path->getConditionExpr() != nullptr ||
+                path->edgeIdentifier != slang::ast::EdgeKind::None ||
+                path->edgePolarity !=
+                    slang::ast::TimingPathSymbol::Polarity::Unknown ||
+                path->polarity !=
+                    slang::ast::TimingPathSymbol::Polarity::Unknown ||
+                path->getDelays().size() != 1) {
+              continue;
+            }
+            const auto port_for_terminal = [&](const slang::ast::Symbol* terminal) {
+              for (const slang::ast::Symbol& candidate : scope_->members()) {
+                const auto* port = candidate.as_if<slang::ast::PortSymbol>();
+                if (port != nullptr &&
+                    (port == terminal || port->internalSymbol == terminal)) {
+                  return port;
+                }
+              }
+              return static_cast<const slang::ast::PortSymbol*>(nullptr);
+            };
+            const auto* input =
+                port_for_terminal(inputs.front()->getSymbolReference());
+            const auto* output =
+                port_for_terminal(outputs.front()->getSymbolReference());
+            const slang::ConstantValue* amount =
+                path->getDelays().front()->getConstant();
+            if (input == nullptr || output == nullptr || amount == nullptr ||
+                !amount->isInteger() || amount->integer().hasUnknown()) {
+              continue;
+            }
+            const std::optional<std::int64_t> converted_delay =
+                amount->integer().as<std::int64_t>();
+            if (!converted_delay.has_value()) continue;
+            const std::int64_t delay = *converted_delay;
+            if (delay < 0) continue;
+            element.module_paths.push_back(
+                hir::ModulePathDecl{
+                    .span = InternSpan(frontend::PointSpanOf(path->location)),
+                    .source_port = std::string{input->name},
+                    .destination_port = std::string{output->name},
+                    .delay_amount = delay,
+                    .resolution = ResolveTimeResolution(
+                        scope_->getTimeScale())});
+          } else if (const auto* specify =
+                         member.as_if<slang::ast::SpecifyBlockSymbol>()) {
+            publish_paths(*specify);
+          }
+        }
+      };
+  publish_paths(*scope_);
+
   FindVariablesAssignedWhole();
 
   if (auto r = PublishScopeClasses(*scope_, importer, element, block_classes);

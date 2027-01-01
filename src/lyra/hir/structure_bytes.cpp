@@ -603,6 +603,13 @@ class Writer {
                   Number(id.value);
                 });
               });
+              List(element.module_paths, [&](const ModulePathDecl& path) {
+                Text(path.source_port);
+                Text(path.destination_port);
+                Number(path.delay_amount);
+                Number(path.resolution.unit_power);
+                Number(path.resolution.precision_power);
+              });
               Kind(element.unconnected_drive);
               List(element.handed, [&](TypeId type) { Type(type); });
               Scope(element.instance_class);

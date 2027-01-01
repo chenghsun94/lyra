@@ -23,6 +23,7 @@
 #include <slang/ast/Statement.h>
 #include <slang/ast/Symbol.h>
 #include <slang/ast/TimingControl.h>
+#include <slang/ast/expressions/AssignmentExpressions.h>
 #include <slang/ast/symbols/BlockSymbols.h>
 #include <slang/ast/symbols/CheckerSymbols.h>
 #include <slang/ast/symbols/CompilationUnitSymbols.h>
@@ -53,6 +54,7 @@
 #include "lyra/hir/expr_builders.hpp"
 #include "lyra/hir/expr_id.hpp"
 #include "lyra/hir/lowering_ref.hpp"
+#include "lyra/hir/module_path.hpp"
 #include "lyra/hir/owned_child_step.hpp"
 #include "lyra/hir/param_direction.hpp"
 #include "lyra/hir/procedural_scope.hpp"
@@ -581,6 +583,7 @@ auto StructuralScopeLowerer::Run(WalkFrame parent_frame)
   // before the member walk so a path written after its continuous driver can
   // still be associated with that driver.
   CollectTimingPaths(*slang_scope_);
+  LowerModulePathDeclarations(frame);
 
   // Structural members (variables, instances, generates, subroutine bodies)
   // are lowered before the members that name them (processes, continuous
@@ -1074,6 +1077,139 @@ void StructuralScopeLowerer::CollectTimingPaths(
                  member.as_if<slang::ast::SpecifyBlockSymbol>()) {
       CollectTimingPaths(*specify);
     }
+  }
+}
+
+void StructuralScopeLowerer::LowerModulePathDeclarations(WalkFrame frame) {
+  // Milestone boundary: one unconditional, one-delay parallel path between
+  // whole input and output ports. The declaration is immutable HIR metadata;
+  // no functional continuous assignment receives the module-path delay.
+  if (has_unsupported_path_pulse_controls_) return;
+  auto& declarations = frame.current_structural_scope->module_paths;
+  for (const slang::ast::TimingPathSymbol* path : timing_paths_) {
+    const auto inputs = path->getInputs();
+    const auto outputs = path->getOutputs();
+    if (inputs.size() != 1 || outputs.size() != 1 ||
+        path->connectionKind !=
+            slang::ast::TimingPathSymbol::ConnectionKind::Parallel ||
+        path->isStateDependent || path->getConditionExpr() != nullptr ||
+        path->edgeIdentifier != slang::ast::EdgeKind::None ||
+        path->edgePolarity !=
+            slang::ast::TimingPathSymbol::Polarity::Unknown ||
+        path->polarity != slang::ast::TimingPathSymbol::Polarity::Unknown ||
+        path->getDelays().size() != 1) {
+      continue;
+    }
+    const slang::ast::Symbol* source_symbol =
+        inputs.front()->getSymbolReference();
+    const slang::ast::Symbol* destination_symbol =
+        outputs.front()->getSymbolReference();
+    const auto port_for_terminal = [&](const slang::ast::Symbol* terminal) {
+      for (const slang::ast::Symbol& member :
+           Owner().OwnMembersOf(*slang_scope_)) {
+        const auto* port = member.as_if<slang::ast::PortSymbol>();
+        if (port != nullptr &&
+            (port == terminal || port->internalSymbol == terminal)) {
+          return port;
+        }
+      }
+      return static_cast<const slang::ast::PortSymbol*>(nullptr);
+    };
+    const auto* source = port_for_terminal(source_symbol);
+    const auto* destination = port_for_terminal(destination_symbol);
+    const slang::ConstantValue* amount =
+        path->getDelays().front()->getConstant();
+    if (source == nullptr || destination == nullptr || amount == nullptr ||
+        !amount->isInteger() || amount->integer().hasUnknown() ||
+        inputs.front()->type->getBitWidth() !=
+            outputs.front()->type->getBitWidth() ||
+        PortDirectionOf(*source) != support::PortDirection::kInput ||
+        PortDirectionOf(*destination) != support::PortDirection::kOutput) {
+      continue;
+    }
+    const slang::ast::Symbol* source_value_symbol =
+        source_symbol->as_if<slang::ast::ValueSymbol>() != nullptr
+            ? source_symbol
+            : source->internalSymbol;
+    const slang::ast::Symbol* destination_value_symbol =
+        destination_symbol->as_if<slang::ast::ValueSymbol>() != nullptr
+            ? destination_symbol
+            : destination->internalSymbol;
+    const auto* source_value =
+        source_value_symbol == nullptr
+            ? nullptr
+            : source_value_symbol->as_if<slang::ast::ValueSymbol>();
+    const auto* destination_value =
+        destination_value_symbol == nullptr
+            ? nullptr
+            : destination_value_symbol->as_if<slang::ast::ValueSymbol>();
+    if (source_value == nullptr || destination_value == nullptr) continue;
+    const std::optional<std::int64_t> converted_delay =
+        amount->integer().as<std::int64_t>();
+    if (!converted_delay.has_value()) continue;
+    const std::int64_t delay = *converted_delay;
+    if (delay < 0) continue;
+    const bool duplicate_destination = std::ranges::count_if(
+        timing_paths_, [&](const slang::ast::TimingPathSymbol* other) {
+          const auto other_outputs = other->getOutputs();
+          return other_outputs.size() == 1 &&
+                 other_outputs.front()->kind ==
+                     slang::ast::ExpressionKind::NamedValue &&
+                 other_outputs.front()->getSymbolReference() ==
+                     destination_symbol;
+        }) != 1;
+    if (duplicate_destination) continue;
+
+    // The milestone scheduler runs at the resolved output connection. Keep
+    // this form sound by requiring its functional output drivers to depend
+    // only on the declared source port (including expressions such as ~a).
+    bool has_functional_driver = false;
+    std::size_t functional_driver_count = 0;
+    bool only_source_drives_output = true;
+    for (const slang::ast::Symbol& member : Owner().OwnMembersOf(*slang_scope_)) {
+      const auto* continuous =
+          member.as_if<slang::ast::ContinuousAssignSymbol>();
+      if (continuous == nullptr ||
+          continuous->getAssignment().kind !=
+              slang::ast::ExpressionKind::Assignment) {
+        continue;
+      }
+      const auto& assignment = continuous->getAssignment()
+                                   .as<slang::ast::AssignmentExpression>();
+      if (assignment.left().kind !=
+              slang::ast::ExpressionKind::NamedValue ||
+          assignment.left().getSymbolReference() != destination_value) {
+        continue;
+      }
+      has_functional_driver = true;
+      ++functional_driver_count;
+      if (continuous->getDelay() != nullptr) {
+        only_source_drives_output = false;
+        continue;
+      }
+      const auto& reads =
+          Owner().Sensitivity().AnalyzeReads(assignment.right(), *continuous);
+      if (reads.empty() || std::ranges::any_of(
+                               reads, [&](const AccessedPart& read) {
+                                 return read.symbol != source_value;
+                               })) {
+        only_source_drives_output = false;
+      }
+    }
+    if (!has_functional_driver || functional_driver_count != 1 ||
+        !only_source_drives_output) {
+      continue;
+    }
+
+    declarations.Add(
+        hir::ModulePathDecl{
+            .span = frame.InternSpan(
+                frontend::PointSpanOf(path->location)),
+            .source_port = std::string{source->name},
+            .destination_port = std::string{destination->name},
+            .delay_amount = delay,
+            .resolution = frame.current_structural_scope->time_resolution});
+    lowered_timing_paths_.insert(path);
   }
 }
 
